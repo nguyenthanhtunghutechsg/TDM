@@ -23,6 +23,27 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class OptimizedTopKManager {
 
+    private static final int SLOT_COUNT = 11;
+    private static final long SLOT_QUANTUM_MS = 8;
+
+    private static long nowMs() {
+        return System.currentTimeMillis();
+    }
+
+    private static long epoch(long t) {
+        return t / SLOT_QUANTUM_MS;
+    }
+
+    private static int curSlot(long t) {
+        return (int) (epoch(t) % SLOT_COUNT);
+    }
+
+    private static int mySlotForThread(Thread t) {
+        // hash nhẹ, ổn định theo thread id
+        long x = t.getId() * 1103515245L + 12345;
+        return (int) (Math.abs(x) % SLOT_COUNT);
+    }
+
     private final int k;
     private final AtomicReference<Double> globalMinUtility;
     private final ConcurrentHashMap<Thread, ThreadLocalTopK> threadLocalManagers;
@@ -38,23 +59,34 @@ public class OptimizedTopKManager {
         private final int k;
         private double localMinUtility;
         private int processedCount;
-        private static final int SYNC_INTERVAL = 100;
-        private static final long TIME_THRESHOLD = 50;
+        private static final int SYNC_INTERVAL = 800;
+        private static final long TIME_THRESHOLD = 100;
         long lastSyncTime;
 
         public ThreadLocalTopK(int k) {
             this.k = k;
-            this.topKItems = new PriorityQueue<>(k + 1, (a, b) -> Double.compare(a.utility, b.utility)); // +1 to allow                                                                                                    // temporary                                                                                    // overflow
+            this.topKItems = new PriorityQueue<>(k + 1, (a, b) -> Double.compare(a.utility, b.utility)); // +1 to allow
+                                                                                                         // // temporary
+                                                                                                         // // overflow
             this.localMinUtility = 0.0;
             this.processedCount = 0;
             this.lastSyncTime = System.currentTimeMillis();
         }
 
+        public boolean shouldSyncScheduled(long now, int currentSlot, int mySlot) {
+            if (topKItems.isEmpty())
+                return false;
+            boolean inMySlot = (currentSlot == mySlot);
+            boolean tooMany = processedCount >= SYNC_INTERVAL;
+            boolean waitedTooLong = (now - lastSyncTime) >= TIME_THRESHOLD;
+            return inMySlot || tooMany || waitedTooLong;
+        }
+
         public boolean shouldSync() {
-           long currentTime = System.currentTimeMillis();
-            return (processedCount >= SYNC_INTERVAL || 
-                   currentTime - lastSyncTime >= TIME_THRESHOLD) 
-                   && !topKItems.isEmpty();
+            long currentTime = System.currentTimeMillis();
+            return (processedCount >= SYNC_INTERVAL ||
+                    currentTime - lastSyncTime >= TIME_THRESHOLD)
+                    && !topKItems.isEmpty();
         }
 
         public List<Itemset> getItemsForSync() {
@@ -90,7 +122,6 @@ public class OptimizedTopKManager {
             return new ArrayList<>(topKItems);
         }
 
-
         public int size() {
             return topKItems.size();
         }
@@ -111,55 +142,98 @@ public class OptimizedTopKManager {
      * @param utility The utility value
      */
     public void addItemset(int[] prefix, int item, double utility) {
-        if (mergingPhase) {
-            // During merging phase, reject new additions to prevent race conditions
-            return;
-        }
+        // if (mergingPhase) {
+        // // During merging phase, reject new additions to prevent race conditions
+        // return;
+        // }
 
-        Thread currentThread = Thread.currentThread();
-        ThreadLocalTopK localManager = threadLocalManagers.computeIfAbsent(
-                currentThread,
-                t -> new ThreadLocalTopK(k));
+        // Thread currentThread = Thread.currentThread();
+        // ThreadLocalTopK localManager = threadLocalManagers.computeIfAbsent(
+        // currentThread,
+        // t -> new ThreadLocalTopK(k));
+
+        // Itemset itemset = new Itemset(prefix, item, utility);
+        // if (localManager.addItemset(itemset)) {
+        // // Update global minimum utility periodically for better pruning
+        // // updateGlobalMinUtility(localManager.getLocalMinUtility());
+        // if (localManager.shouldSync()) {
+        // syncWithGlobal(localManager);
+        // }
+        // }
+        if (mergingPhase)
+            return;
+
+        // prune sớm theo ngưỡng toàn cục hiện tại
+        double gmin = globalMinUtility.get();
+        if (utility <= gmin)
+            return;
+
+        Thread th = Thread.currentThread();
+        ThreadLocalTopK localManager = threadLocalManagers.computeIfAbsent(th, t -> new ThreadLocalTopK(k));
 
         Itemset itemset = new Itemset(prefix, item, utility);
-        if (localManager.addItemset(itemset)) {
-            // Update global minimum utility periodically for better pruning
-            //updateGlobalMinUtility(localManager.getLocalMinUtility());
-            if (localManager.shouldSync()) {
-                syncWithGlobal(localManager);
-            }
+        if (!localManager.addItemset(itemset))
+            return;
+
+        // Lịch slot: chỉ flush đúng "ca" (hoặc override do batch lớn / timeout)
+        long tnow = nowMs();
+        int slot = curSlot(tnow);
+        int mySlot = mySlotForThread(th);
+
+        if (localManager.shouldSyncScheduled(tnow, slot, mySlot)) {
+            syncWithGlobal(localManager);
         }
     }
 
     private void syncWithGlobal(ThreadLocalTopK local) {
-        synchronized(globalLock) {
-            List<Itemset> items = local.getItemsForSync();
+        // synchronized (globalLock) {
+        // List<Itemset> items = local.getItemsForSync();
+        // for (Itemset item : items) {
+        // if (item.utility > globalMinUtility.get()) {
+        // globalQueue.offer(item);
+        // if (globalQueue.size() > k) {
+        // globalQueue.poll();
+        // if (globalQueue.size() == k) {
+        // double newMin = globalQueue.peek().utility;
+        // globalMinUtility.set(newMin);
+        // broadcastNewThreshold(newMin);
+        // }
+        // }
+        // }
+        // }
+        // }
+        List<Itemset> items;
+        synchronized (globalLock) {
+            items = local.getItemsForSync();
+            if (items.isEmpty())
+                return;
+
+            // lọc nhanh theo globalMin để tránh heap-ops không cần thiết
+            double gmin = globalMinUtility.get();
             for (Itemset item : items) {
-                if (item.utility > globalMinUtility.get()) {
-                    globalQueue.offer(item);
-                    if (globalQueue.size() > k) {
-                        globalQueue.poll();
-                        if (globalQueue.size() == k) {
-                            double newMin = globalQueue.peek().utility;
-                            globalMinUtility.set(newMin);
-                            broadcastNewThreshold(newMin);
-                        }
+                if (item.utility <= gmin)
+                    continue;
+                globalQueue.offer(item);
+                if (globalQueue.size() > k) {
+                    globalQueue.poll();
+                }
+                if (globalQueue.size() == k) {
+                    double newMin = globalQueue.peek().utility;
+                    if (newMin > gmin) {
+                        gmin = newMin;
+                        globalMinUtility.set(newMin);
+                        broadcastNewThreshold(newMin);
                     }
                 }
             }
         }
+
     }
+
     private void broadcastNewThreshold(double newThreshold) {
         for (ThreadLocalTopK local : threadLocalManagers.values()) {
             local.localMinUtility = Math.max(local.localMinUtility, newThreshold);
         }
-    }
-
-    /**
-     * Update global minimum utility using lock-free atomic operations
-     */
-    private void updateGlobalMinUtility(double newMinUtility) {
-        globalMinUtility.updateAndGet(current -> Math.max(current, newMinUtility));
     }
 
     /**
@@ -170,9 +244,7 @@ public class OptimizedTopKManager {
     public double getMinUtility() {
         Thread currentThread = Thread.currentThread();
         ThreadLocalTopK local = threadLocalManagers.get(currentThread);
-        return local != null ? 
-               Math.max(globalMinUtility.get(), local.localMinUtility) :
-               globalMinUtility.get();
+        return local != null ? Math.max(globalMinUtility.get(), local.localMinUtility) : globalMinUtility.get();
     }
 
     /**

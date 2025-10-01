@@ -6,6 +6,20 @@
     "configurations": [
         {
             "type": "java",
+            "name": "App",
+            "request": "launch",
+            "mainClass": "App",
+            "projectName": "TDM_be71e98"
+        },
+        {
+            "type": "java",
+            "name": "TestOptimizedNouvoTKO",
+            "request": "launch",
+            "mainClass": "TestOptimizedNouvoTKO",
+            "projectName": "TDM_be71e98"
+        },
+        {
+            "type": "java",
             "name": "Current File",
             "request": "launch",
             "mainClass": "${file}"
