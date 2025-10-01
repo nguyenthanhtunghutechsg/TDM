@@ -23,8 +23,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class OptimizedTopKManager {
 
-    private static final int SLOT_COUNT = 11;
-    private static final long SLOT_QUANTUM_MS = 8;
+    private static final int SLOT_COUNT = 9;
+    private static final long SLOT_QUANTUM_MS = 10;
 
     private static long nowMs() {
         return System.currentTimeMillis();
@@ -59,8 +59,8 @@ public class OptimizedTopKManager {
         private final int k;
         private double localMinUtility;
         private int processedCount;
-        private static final int SYNC_INTERVAL = 800;
-        private static final long TIME_THRESHOLD = 100;
+        private static final int SYNC_INTERVAL = 300;
+        private static final long TIME_THRESHOLD = 200;
         long lastSyncTime;
 
         public ThreadLocalTopK(int k) {

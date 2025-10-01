@@ -297,8 +297,13 @@ public class OptimizedAlgoNouvoTKO implements TaskDispersion {
 						if (this.enableEUCP)
 							if (pruner.prunable(X.item, Y.item, currentMinUtility)) continue;
 						// ==============
-						candidateCount.increment();
-						exULs.add(construct(pUL, X, Y));		// create UL for the extension pXY, add it to the list
+						
+						if(X.sumRutils + X.sumIutils >= currentMinUtility&& Y.sumRutils + Y.sumIutils >= currentMinUtility){
+							candidateCount.increment();
+							UtilityMap newList = construct(pUL, X, Y);
+							exULs.add(newList);	
+						}
+							// create UL for the extension pXY, add it to the list
 					}
 				}
 				int[] newPrefix = appendItem(prefix, X.item);	// create new prefix by appending X				
